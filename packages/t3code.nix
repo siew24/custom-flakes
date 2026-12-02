@@ -10,16 +10,16 @@
   # launch ends up behind those, so put one here instead.
   extraProfile ? "",
   # Show the Secrets settings page and the secret picker on provider env vars.
-  # Upstream compiles T3CODE_FEATURE_SECRETS into the web client and ships it
-  # empty, so both stay hidden even though the server resolves secrets.
+  # Upstream hides both unless T3CODE_FEATURE_FLAGS lists secret_providers. The
+  # server reads it once at startup.
   enableSecretProviders ? false,
 }:
 let
   pname = "t3code";
-  version = "0.1.9";
+  version = "0.1.13";
   src = fetchurl {
-    url = "https://github.com/pingdotgg/t3code/releases/download/v${version}/T3-Code-${version}-x86_64.AppImage";
-    hash = "sha256-0KtW3z4zjyQoSENWISl/2WOjNxWw2CCNvwg5lllXLYE=";
+    url = "https://github.com/pingdotgg/t3code/releases/download/v${version}/T3-Code-x86_64.AppImage";
+    hash = "sha256-2sG76ek8Gl+wlCMyvvqZhZf2oIYjKod2bvXYI1pE9W0=";
   };
 
   appimageContents = appimageTools.extract { inherit pname src version; };
@@ -31,9 +31,10 @@ let
   # pingdotgg/t3code#26840, modelled on #26475's Tailscale one.
   #
   # It goes inline in peerOrigin's condition, where `parsed` is the peer URL.
-  # The bundle is ESM, hence getBuiltinModule rather than require.
+  # The bundle is ESM, hence getBuiltinModule rather than require. The range
+  # check is a regex because isSharedAddressSpaceHost is not imported there.
   netbirdPeerCheck = ''
-    !(isSharedAddressSpaceHost(parsed.hostname) && (() => {
+    !(/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(parsed.hostname) && (() => {
     	try {
     		const status = JSON.parse(process.getBuiltinModule("node:child_process").execFileSync("netbird", ["status", "--json"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }));
     		const address = (cidr) => String(cidr ?? "").split("/")[0];
@@ -43,20 +44,14 @@ let
     	}
     })())'';
 
-  patchedContents = runCommand "${pname}-${version}-patched" { nativeBuildInputs = [ nodejs ]; } (''
+  patchedContents = runCommand "${pname}-${version}-patched" { nativeBuildInputs = [ nodejs ]; } ''
     cp -a ${appimageContents} $out
     chmod -R u+w $out
     node ${./t3code-asar-replace.mjs} $out/resources/app.asar \
-      apps/server/dist/relayTracing-KUrF069B.mjs \
+      apps/server/dist/relayTracing-CwL1bWKt.mjs \
       '!isTailnetHost(parsed.hostname)) return fail(new PeerLinkError' \
       '!isTailnetHost(parsed.hostname) && ${netbirdPeerCheck}) return fail(new PeerLinkError'
-  ''
-  + lib.optionalString enableSecretProviders ''
-    node ${./t3code-asar-replace.mjs} $out/resources/app.asar \
-      apps/server/dist/client/assets/utils-fcYT6KYI.js \
-      '=[`1`,`true`].includes(``),' \
-      '=[`1`,`true`].includes(`1`),'
-  '');
+  '';
 in
 appimageTools.wrapAppImage {
   inherit pname version;
@@ -70,6 +65,9 @@ appimageTools.wrapAppImage {
       [ -n "$_tz" ] && export TZ="$_tz"
     fi
   ''
+  + lib.optionalString enableSecretProviders ''
+    export T3CODE_FEATURE_FLAGS="''${T3CODE_FEATURE_FLAGS:+$T3CODE_FEATURE_FLAGS,}secret_providers"
+  ''
   + extraProfile;
 
   extraInstallCommands = ''
@@ -78,11 +76,8 @@ appimageTools.wrapAppImage {
 
     install -Dm644 ${appimageContents}/t3code.desktop \
       $out/share/applications/t3code.desktop
-    # On Wayland the window's app id is com.t3tools.T3Code, not the t3code the
-    # desktop file claims, so launchers wouldn't match the two up.
     substituteInPlace $out/share/applications/t3code.desktop \
-      --replace-fail 'Exec=AppRun' 'Exec=${placeholder "out"}/bin/t3code' \
-      --replace-fail 'StartupWMClass=t3code' 'StartupWMClass=com.t3tools.T3Code'
+      --replace-fail 'Exec=AppRun' 'Exec=${placeholder "out"}/bin/t3code'
   '';
 
   passthru = {
